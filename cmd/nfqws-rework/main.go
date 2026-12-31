@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -31,7 +30,7 @@ func main() {
 	if runtime.GOOS == "linux" {
 		defaultData = "/opt/etc/nfqws-rework"
 	}
-	addr := flag.String("listen", "127.0.0.1:9070", "адрес HTTP-сервера (для LAN: 0.0.0.0:9070 + basic auth)")
+	addr := flag.String("listen", "127.0.0.1:9070", "адрес HTTP-сервера (для LAN: 0.0.0.0:9070; Basic Auth по желанию)")
 	dataDir := flag.String("data-dir", defaultData, "каталог данных и конфигов")
 	simulate := flag.Bool("simulate", false, "не вызывать init-скрипт/не управлять сервисом (dev-режим)")
 	applyOnce := flag.Bool("apply-once", false, "собрать конфиг, применить и выйти (без HTTP-сервера)")
@@ -59,13 +58,6 @@ func main() {
 	}
 	if _, err := st.LoadSets(); err != nil {
 		log.Fatalf("sets: %v", err)
-	}
-
-	// Не отдаём API в LAN без basic auth: если слушаем не loopback, а пароль не задан —
-	// принудительно слушаем только localhost.
-	if host, port, err := net.SplitHostPort(*addr); err == nil && !isLoopbackHost(host) && !cfg.Auth.Enabled {
-		log.Printf("WARNING: listen %s без basic auth запрещён, переключаюсь на 127.0.0.1:%s", *addr, port)
-		*addr = net.JoinHostPort("127.0.0.1", port)
 	}
 
 	appLog := applog.New(cfg.Logging.AppLog, cfg.Logging.MaxSizeKB, cfg.Logging.MaxFiles)
@@ -183,14 +175,6 @@ func runCLI(mgr *service.Manager, applyOnce bool, switchTarget string) {
 		}
 		fmt.Printf("применено: профилей %d, %s\n", len(res.Build.Profiles), res.Message)
 	}
-}
-
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // updatesLoop периодически проверяет релизы, если включено updates.auto_check.

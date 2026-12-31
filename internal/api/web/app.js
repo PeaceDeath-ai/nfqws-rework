@@ -930,7 +930,7 @@ async function saveAuth() {
     password: $('auth-pass').value,
   };
   const wasEnabled = !!(state.config && state.config.auth && state.config.auth.enabled);
-  if (wasEnabled && !body.enabled && !confirm('Выключить Basic Auth? Без него демон слушает только 127.0.0.1, и веб-интерфейс пропадёт из LAN. Продолжить?')) return;
+  if (wasEnabled && !body.enabled && !confirm('Выключить Basic Auth? Веб-интерфейс и API будут доступны без пароля всем в локальной сети.')) return;
   try {
     await api('/api/config/password', { method: 'POST', body });
     $('auth-pass').value = '';
