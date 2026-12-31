@@ -133,6 +133,26 @@ func DefaultStrategies() StrategiesFile {
 			Description: "Hostfakesplit (стратегия 3 оригинала).",
 		},
 		{
+			ID: "tcp-multidisorder-google", Name: "TCP multidisorder (google)", Type: "tcp",
+			Builtin: true, UpdatedAt: now,
+			Args: "--payload=tls_client_hello,mtproto_initial " +
+				"--lua-desync=circular:fails=1:time=60:retrans=1:reset " +
+				"--lua-desync=fake:blob=0x00000000:tcp_ack=-66000:tls_mod=rnd,dupsid,sni=www.google.com:repeats=2:strategy=1 " +
+				"--lua-desync=multidisorder:pos=1,midsld:strategy=1 " + httpMethodEOL,
+			Tags:        []string{"tcp", "youtube", "googlevideo", "research"},
+			Description: "Google-ядро с multidisorder: проверено на видео 31.12.2026, 0 залипаний.",
+		},
+		{
+			ID: "tcp-google-padencap", Name: "TCP google + padencap", Type: "tcp",
+			Builtin: true, UpdatedAt: now,
+			Args: "--payload=tls_client_hello,mtproto_initial " +
+				"--lua-desync=circular:fails=1:time=60:retrans=1:reset " +
+				"--lua-desync=fake:blob=0x00000000:tcp_ack=-66000:tls_mod=rnd,dupsid,sni=www.google.com,padencap:repeats=2:strategy=1 " +
+				"--lua-desync=multisplit:pos=1,midsld:strategy=1 " + httpMethodEOL,
+			Tags:        []string{"tcp", "youtube", "googlevideo", "research"},
+			Description: "Google-ядро с tls_mod padencap: проверено на видео 31.12.2026, 0 залипаний.",
+		},
+		{
 			ID: "quic-fake-repeats5", Name: "QUIC fake repeats=5", Type: "quic",
 			Builtin: true, UpdatedAt: now,
 			Args:        "--payload=quic_initial --lua-desync=fake:blob=quic_initial:repeats=5",

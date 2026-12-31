@@ -163,6 +163,20 @@
 - **Подтверждено пользователем вживую (31.12.2026)**: на POCO-X7-Pro YouTube без единого зависания, мгновенный старт всех роликов ленты. Эталонная конфигурация: managed `bin/nfqws2` v1.0.9 + managed `lua/` (6) и `blobs/` (46), `youtube-tcp` = `tcp-fake-multisplit-seqovl`, `youtube-quic` = `quic-fake-repeats5`, `udp-voice` = `udp-fake-discord-stun`; оригинал остановлен.
 - Watchdog rework: `last_watchdog` обновляется, `none: все проверки пройдены`.
 
+### Исследование стратегий (31.12, вечер)
+
+**Методика.** Воспроизводимый тест видео: Edge headless + CDP (`yt_probe.mjs`): открыть `youtube.com/watch?v=…`, каждые 2 с снимать `video.currentTime`, `buffered`, `readyState`, `paused`; признак — `played`, `maxCt`, `bufMax`, `stalls`; `performance.getEntriesByType('resource')` → `nextHopProtocol` (`h3` = QUIC, `h2` = TCP-фолбэк). Прогон с `--disable-quic` = чистый TCP, без него = как браузер (QUIC+TCP). Эталон вне DPI: VPS (147.45.75.165) — 64-МБ range-загрузка googlevideo тормозит и там (7.35 МБ за 45 с, троттлинг YouTube), поэтому как метрику видео-стратегий длинные curl-загрузки не использовать.
+
+**Доступные функции/флаги nfqws2 v1.0.9 (из managed lua + usage).** Функции: `fake`, `fakedsplit`, `fakeddisorder`, `multisplit`, `multidisorder`, `hostfakesplit`, `syndata`, `oob`, `rst`, `wsize`, `tcpseg`, `udplen`, `pktmod`, `http_methodeol/domcase/hostcase/unixeol`, `tls_client_hello_clone`. Fooling: `tcp_seq`, `tcp_ack`, `tcp_ts`, `tcp_md5`, `tcp_ts_up`, `tcp_nop_del`, `tcp_flags_set/unset`, `badsum`, `ip_ttl`, `ip_autottl=delta,min-max`. `tls_mod`: `rnd`, `rndsni`, `sni=`, `dupsid`, `padencap`. Профиль: `--out-range`/`--in-range` (`<n2` — только первый пакет), `--hostlist-auto*` (автоопределение блокировок), `--payload-disable`, `--reasm-disable`, `--ctrack-timeouts`, `--server`, `--template/--import/--cookie`.
+
+**Результаты TCP на googlevideo (страница `www.youtube.com` всегда на `tcp-fake-multisplit-google`, тест `--disable-quic`):**
+- работают: `tcp-fake-multisplit-google` (база, 3 видео — 0 залипаний, буфер 42–49 с), `tcp-multidisorder-google` (0 залипаний), `tcp-google-padencap` (0 залипаний), `tcp-google-autottl` (медленный старт);
+- **не работают** (видео не стартует): `tcp-fake-multisplit-seqovl`, `tcp-fakedsplit-seqovl`, `tcp-fakeddisorder-seqovl`, `tcp-google-tlsblob`, `tcp-google-seq2`, `tcp-multisplit-only`, `tcp-hostfakesplit`.
+
+**Результаты QUIC (CDP, `h3` в `nextHopProtocol`):** `quic-fake-repeats5` (`quic_initial`) h3=2; managed-блоб `quic_initial_www_google_com` r3 (h3=3) и r5 (h3=2) — рабочие альтернативы; r8 — частичный фолбэк (h3=1/h2=2); блоб `quic_initial_rr2---…_googlevideo` (с конкретного хоста) — QUIC не проходит (h3=0, браузер уходит на TCP).
+
+**Выводы.** (1) HTTPS-проба автоподбора не ловит видео: `seqovl` выигрывал пробу (2/3, 360 мс), но на googlevideo TCP не запускает видео; `google` пробу делит, но видео везёт. Не давать автоподбору менять `youtube-tcp` без видео-проверки. (2) Разделение карточек web/video выгоды не дало (google работает для обоих) — возвращена объединённая `youtube-tcp` (yt-video+yt-web+yt-api). (3) Встроенные стратегии дополнены `tcp-multidisorder-google` и `tcp-google-padencap`; на роутере оставлены рабочие `quic-fake-googleblob5/3`, нерабочие кандидаты удалены. (4) Watchdog в 10:41:37Z реально поднял сервис; добавлен mutex на чтение статуса в `WatchdogCheck`, чтобы не ловить середину `restart` (срабатывал ложный рестарт).
+
 ## Критерий «готово»
 Через веб-морду можно:
 1. добавить сервис/сайт/IP из каталога или создать карточку вручную;

@@ -530,7 +530,11 @@ func (m *Manager) WatchdogCheck(ctx context.Context) WatchdogResult {
 		res.Detail = "watchdog выключен или сервис не активен"
 		return res
 	}
+	// Статус читаем под тем же mutex, что и apply: иначе watchdog может застать
+	// середину restart (stop уже прошёл, start ещё нет) и запустить лишний рестарт.
+	m.mu.Lock()
 	st := m.Status()
+	m.mu.Unlock()
 	if st.OriginalRunning && !st.ReworkRunning {
 		res.Action = "skipped"
 		res.Detail = "активен оригинал — watchdog rework не вмешивается"
