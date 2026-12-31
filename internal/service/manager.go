@@ -535,14 +535,20 @@ func (m *Manager) WatchdogCheck(ctx context.Context) WatchdogResult {
 	m.mu.Lock()
 	st := m.Status()
 	m.mu.Unlock()
-	if st.OriginalRunning && !st.ReworkRunning {
-		res.Action = "skipped"
-		res.Detail = "активен оригинал — watchdog rework не вмешивается"
-		return res
-	}
+	// При ServiceEnabled=true (в т.ч. сразу после загрузки роутера) активен должен быть
+	// только rework. Если S99-watchdog оригинала успел поднять S51 до нас — это не
+	// повод отступать, а повод вернуть rework. Откат на оригинал всегда выставляет
+	// ServiceEnabled=false (SwitchToOriginal), и тогда watchdog молчит.
 	var problems []string
+	if st.ReworkRunning && st.OriginalRunning {
+		problems = append(problems, "одновременно работают rework и оригинал")
+	}
 	if cfg.Watchdog.CheckProcess && !st.ReworkRunning {
-		problems = append(problems, "процесс rework не запущен")
+		if st.OriginalRunning {
+			problems = append(problems, "процесс rework не запущен (активен оригинал)")
+		} else {
+			problems = append(problems, "процесс rework не запущен")
+		}
 	}
 	if cfg.Watchdog.CheckRules && st.ReworkRunning {
 		if out, err := m.runInit(ctx, "check_rules"); err != nil {

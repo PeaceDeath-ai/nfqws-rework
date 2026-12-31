@@ -12,6 +12,13 @@ ORIG_BIN="/opt/usr/bin/nfqws2"
 # иначе он поднимет второй nfqws2 (очередь 300) параллельно с rework (301).
 WATCHDOG_INIT="/opt/etc/init.d/S99nfqws2-watchdog"
 
+# Журнал запусков init-скрипта (в т.ч. при загрузке роутера) — для диагностики автозапуска.
+INIT_LOG="/opt/var/log/nfqws-rework/init.log"
+init_log() {
+  mkdir -p /opt/var/log/nfqws-rework 2>/dev/null
+  echo "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) $$ $*" >> "$INIT_LOG" 2>/dev/null
+}
+
 if [ ! -f "$CONFFILE" ]; then
   case "$1" in
     start|restart) echo "nfqws-rework: нет $CONFFILE — сервис не настроен" >&2; exit 1 ;;
@@ -333,6 +340,7 @@ system_config() {
 }
 
 start() {
+  init_log "start: enabled=$SERVICE_ENABLED bin=$NFQWS_BIN"
   if [ "$SERVICE_ENABLED" != "1" ]; then
     echo 'NFQWS2-REWORK disabled (service.enabled=0)'
     return 0
@@ -341,7 +349,7 @@ start() {
     echo 'Service NFQWS2-REWORK is already running' >&2
     return 0
   fi
-  [ -r "$ARGS_FILE" ] || { echo "нет файла аргументов $ARGS_FILE" >&2; return 1; }
+  [ -r "$ARGS_FILE" ] || { echo "нет файла аргументов $ARGS_FILE" >&2; init_log "start: нет $ARGS_FILE"; return 1; }
 
   # Один активный обработчик: сначала глушим watchdog оригинала, затем сам оригинал.
   watchdog_pause
@@ -379,6 +387,7 @@ start() {
 
   if ! "$NFQWS_BIN" --daemon --pidfile="$PIDFILE" --uid="$NFQWS_UID:$NFQWS_GID" "$@"; then
     echo 'NFQWS2-REWORK daemon exited with an error, firewall rules not installed' >&2
+    init_log "start: daemon exited with error"
     watchdog_resume
     return 1
   fi
@@ -389,21 +398,36 @@ start() {
   done
   if ! is_running; then
     echo 'NFQWS2-REWORK daemon did not start, firewall rules not installed' >&2
+    init_log "start: daemon did not start"
     rm -f "$PIDFILE"
     watchdog_resume
     return 1
   fi
 
-  if ! { firewall_iptables && firewall_ip6tables && { _firewall_tables_present iptables || firewall_iptables; }; }; then
+  # На ранней загрузке Keenetic iptables/модули могут быть ещё не готовы —
+  # пробуем несколько раз, прежде чем сдаваться.
+  FW_OK=0
+  for attempt in 1 2 3 4; do
+    if firewall_iptables && firewall_ip6tables && { _firewall_tables_present iptables || firewall_iptables; }; then
+      FW_OK=1
+      break
+    fi
+    init_log "start: firewall attempt $attempt failed, retry"
+    sleep 2
+  done
+  if [ "$FW_OK" != "1" ]; then
     echo 'Failed to install NFQWS2-REWORK firewall rules, stopping the service' >&2
+    init_log "start: firewall failed after retries, stopping"
     stop
     return 1
   fi
   system_config
+  init_log "started pid $PID_SAVED queue $NFQUEUE_NUM"
   echo "Started NFQWS2-REWORK (pid $PID_SAVED, queue $NFQUEUE_NUM)"
 }
 
 stop() {
+  init_log "stop"
   firewall_stop
   # Watchdog оригинала здесь не возобновляем: сначала менеджер должен поднять
   # S51nfqws2, и только после его успешного старта включает S99 обратно.

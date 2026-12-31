@@ -121,6 +121,23 @@ func main() {
 	defer stop()
 
 	go mgr.RunWatchdogLoop(ctx)
+	// Стартовый self-heal: при загрузке роутера S99-watchdog оригинала стартует после
+	// S60 и может успеть поднять S51 (оригинал) поверх rework. Через 15 с проверяем
+	// состояние и при необходимости возвращаем rework (как «Применить и перезапустить»).
+	if cfg.Service.Enabled && cfg.Watchdog.Enabled {
+		go func() {
+			t := time.NewTimer(15 * time.Second)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			mgr.WatchdogCheck(cctx)
+		}()
+	}
 	if cfg.Updates.AutoCheck {
 		go updatesLoop(ctx, st, upd)
 	}
