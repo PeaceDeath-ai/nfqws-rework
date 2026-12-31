@@ -1,0 +1,83 @@
+#!/bin/sh
+# S61nfqws-rework-web — веб-интерфейс и HTTP API nfqws-rework.
+# Сам сервис nfqws2 запускается отдельно (S60nfqws-rework); этот скрипт держит только Go-демон.
+
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+BIN="/opt/etc/nfqws-rework/bin/nfqws-rework"
+DATA_DIR="/opt/etc/nfqws-rework"
+PIDFILE="/opt/var/run/nfqws-rework-web.pid"
+LOGFILE="/opt/var/log/nfqws-rework/web.log"
+WEB_LISTEN="0.0.0.0:9070"
+WEB_ENV="$DATA_DIR/web.env"
+[ -f "$WEB_ENV" ] && . "$WEB_ENV"
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  _p=$(cat "$PIDFILE" 2>/dev/null) || return 1
+  case "$_p" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "$_p" -gt 0 ] || return 1
+  _a0=$(tr '\0' '\n' 2>/dev/null < "/proc/$_p/cmdline" | head -n 1)
+  [ "$_a0" = "$BIN" ]
+}
+
+start() {
+  if is_running; then
+    echo 'NFQWS-REWORK-WEB is already running'
+    return 0
+  fi
+  [ -x "$BIN" ] || { echo "nfqws-rework: нет бинаря $BIN" >&2; return 1; }
+  mkdir -p "$(dirname "$PIDFILE")" "$(dirname "$LOGFILE")"
+  # Без basic auth демон сам принудительно слушает 127.0.0.1 (см. main.go).
+  # nohup в Entware нет — отвязываемся через перенаправление stdin и фоновый запуск.
+  "$BIN" --listen "$WEB_LISTEN" --data-dir "$DATA_DIR" >> "$LOGFILE" 2>&1 < /dev/null &
+  echo $! > "$PIDFILE"
+  for _attempt in 1 2 3 4 5; do
+    is_running && break
+    sleep 1
+  done
+  if ! is_running; then
+    echo 'NFQWS-REWORK-WEB failed to start (см. web.log)' >&2
+    rm -f "$PIDFILE"
+    return 1
+  fi
+  echo "Started NFQWS-REWORK-WEB (pid $(cat "$PIDFILE"), listen $WEB_LISTEN)"
+}
+
+stop() {
+  if ! is_running; then
+    rm -f "$PIDFILE"
+    echo 'NFQWS-REWORK-WEB is not running'
+    return 0
+  fi
+  _p=$(cat "$PIDFILE")
+  kill -15 "$_p" 2>/dev/null
+  for _attempt in 1 2 3 4 5; do
+    is_running || break
+    sleep 1
+  done
+  is_running && kill -9 "$_p" 2>/dev/null
+  rm -f "$PIDFILE"
+  echo 'NFQWS-REWORK-WEB stopped'
+}
+
+status() {
+  if is_running; then
+    echo "NFQWS-REWORK-WEB is running (pid $(cat "$PIDFILE"))"
+  else
+    echo 'NFQWS-REWORK-WEB is stopped'
+  fi
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}" >&2
+    exit 1
+    ;;
+esac

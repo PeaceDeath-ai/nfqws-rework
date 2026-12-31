@@ -1,0 +1,447 @@
+#!/bin/sh
+# nfqws-rework — отдельный сервис-обёртка над nfqws2 для Keenetic/Entware.
+# Не изменяет S51nfqws2 и /opt/etc/nfqws2/*; использует свои пути, NFQUEUE и цепочки.
+# Данные приходят из /opt/etc/nfqws-rework/runtime/service.env (генерируется Go-сервисом).
+
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CONFFILE="/opt/etc/nfqws-rework/runtime/service.env"
+ORIG_BIN="/opt/usr/bin/nfqws2"
+# Штатный watchdog оригинала перезапускает S51nfqws2 каждые 30 с, если нет
+# /opt/var/run/nfqws2.pid. Пока активен rework, его нужно приостановить,
+# иначе он поднимет второй nfqws2 (очередь 300) параллельно с rework (301).
+WATCHDOG_INIT="/opt/etc/init.d/S99nfqws2-watchdog"
+
+if [ ! -f "$CONFFILE" ]; then
+  case "$1" in
+    start|restart) echo "nfqws-rework: нет $CONFFILE — сервис не настроен" >&2; exit 1 ;;
+    *) exit 0 ;;
+  esac
+fi
+. "$CONFFILE"
+
+# Значения по умолчанию, если поле отсутствует в env.
+: "${SERVICE_ENABLED:=0}"
+: "${NFQWS_BIN:=$ORIG_BIN}"
+: "${PIDFILE:=/opt/var/run/nfqws-rework.pid}"
+: "${ORIGINAL_PIDFILE:=/opt/var/run/nfqws2.pid}"
+: "${ORIGINAL_INIT:=/opt/etc/init.d/S51nfqws2}"
+: "${ARGS_FILE:=/opt/etc/nfqws-rework/runtime/nfqws2.args}"
+: "${ISP_INTERFACE:=eth3}"
+: "${IPV6_ENABLED:=0}"
+: "${TCP_PORTS:=80,443}"
+: "${UDP_PORTS:=443}"
+: "${MARK_PROCESSED:=0x10000000/0x10000000}"
+: "${MARK_EXCLUDE:=0x80000000/0x80000000}"
+: "${NFQUEUE_NUM:=301}"
+: "${CHAIN_PREFIX:=nfqwsr}"
+: "${POLICY_NAME:=}"
+: "${POLICY_EXCLUDE:=0}"
+: "${MAX_PKT_IN:=15}"
+: "${MAX_PKT_OUT_TCP:=64}"
+: "${MAX_PKT_OUT_UDP:=15}"
+
+IPT_GROUP_OUT="${CHAIN_PREFIX}_out"
+IPT_GROUP_POST="${CHAIN_PREFIX}_post"
+IPT_GROUP_PRE="${CHAIN_PREFIX}_pre"
+IPT_GROUP_NAT="${CHAIN_PREFIX}_nat"
+
+# uid/gid служебного пользователя nfqws2 нужен и для запуска, и для NDM-хука.
+NFQWS_UID=$(/opt/bin/busybox id -u nfqws2 2>/dev/null || id -u nfqws2 2>/dev/null)
+NFQWS_GID=$(/opt/bin/busybox id -g nfqws2 2>/dev/null || id -g nfqws2 2>/dev/null)
+
+# pid из pidfile жив и это именно nfqws2 (сравнение argv[0]).
+pid_matches() {
+  _pidfile=$1
+  _bin=$2
+  [ -f "$_pidfile" ] || return 1
+  _p=$(cat "$_pidfile" 2>/dev/null) || return 1
+  case "$_p" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "$_p" -gt 0 ] || return 1
+  _a0=$(tr '\0' '\n' 2>/dev/null < "/proc/$_p/cmdline" | head -n 1)
+  [ "$_a0" = "$_bin" ]
+}
+
+is_running() {
+  pid_matches "$PIDFILE" "$NFQWS_BIN" && { PID_SAVED=$(cat "$PIDFILE" 2>/dev/null); return 0; }
+  return 1
+}
+
+original_running() {
+  pid_matches "$ORIGINAL_PIDFILE" "$ORIG_BIN" && { ORIG_PID=$(cat "$ORIGINAL_PIDFILE" 2>/dev/null); return 0; }
+  return 1
+}
+
+# PID живых nfqws2, запущенных с нашим --pidfile (страховка, если pidfile потерян):
+# такой осиротевший процесс держит NFQUEUE и не даёт подняться новому.
+our_nfqws_pids() {
+  for _d in /proc/[0-9]*; do
+    _p=${_d#/proc/}
+    [ -r "$_d/cmdline" ] || continue
+    _a0=$(tr '\0' '\n' 2>/dev/null < "$_d/cmdline" | head -n 1)
+    case "$_a0" in
+      */nfqws2) ;;
+      *) continue ;;
+    esac
+    if tr '\0' '\n' 2>/dev/null < "$_d/cmdline" | grep -Fqx -e "--pidfile=$PIDFILE"; then
+      echo "$_p"
+    fi
+  done
+}
+
+kill_stragglers() {
+  _pids=$(our_nfqws_pids)
+  [ -n "$_pids" ] || return 0
+  echo "NFQWS2-REWORK: найдены процессы nfqws2 с pidfile $PIDFILE без валидного pidfile: $(echo $_pids)" >&2
+  kill -15 $_pids 2>/dev/null
+  for attempt in 1 2 3 4 5; do
+    [ -z "$(our_nfqws_pids)" ] && return 0
+    sleep 1
+  done
+  kill -9 $(our_nfqws_pids) 2>/dev/null
+  sleep 1
+  [ -z "$(our_nfqws_pids)" ]
+}
+
+status_service() {
+  if is_running; then
+    echo "Service NFQWS2-REWORK is running (pid $PID_SAVED, queue $NFQUEUE_NUM)"
+  else
+    echo 'Service NFQWS2-REWORK is stopped'
+  fi
+  if original_running; then
+    echo "Original NFQWS2 is running (pid $ORIG_PID)"
+  fi
+}
+
+ndmc_cli() {
+  local SYSTEM_LD_LIBRARY_PATH="/lib:/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  LD_LIBRARY_PATH="$SYSTEM_LD_LIBRARY_PATH" /bin/ndmc -c "$@"
+}
+
+policy_mark() {
+  [ -n "$POLICY_NAME" ] || return 0
+  [ -x /bin/ndmc ] || return 0
+  ndmc_cli show ip policy 2>&1 | grep -i "description = $POLICY_NAME:" -A 1 | grep 'mark:' | grep -o '[^ ]*$' | head -n 1
+}
+
+kernel_modules() {
+  KERNEL=$(uname -r)
+  MODULE_DIRS=""
+  for dir in "/lib/modules/$KERNEL" "/lib/system-modules/$KERNEL" /lib/system-modules; do
+    [ -d "$dir" ] && MODULE_DIRS="$MODULE_DIRS $dir"
+  done
+  [ -n "$MODULE_DIRS" ] || MODULE_DIRS="/lib/modules/$KERNEL"
+
+  local modules="nf_conntrack nfnetlink_queue xt_multiport xt_connbytes xt_NFQUEUE xt_CONNMARK xt_connmark xt_owner"
+  local module module_path
+  modprobe -a -q $modules >/dev/null 2>&1
+  for module in $modules; do
+    lsmod 2>/dev/null | grep -iq "^$module[[:space:]]" && continue
+    module_path=$(find $MODULE_DIRS -name "$module.ko*" | head -n 1)
+    if [ -n "$module_path" ] && insmod "$module_path"; then
+      echo "${module_path##*/} loaded"
+    fi
+  done
+}
+
+_firewall_start() {
+  local CMD=$1
+  local rc=0
+  local JNFQ="-j NFQUEUE --queue-num $NFQUEUE_NUM --queue-bypass"
+  local CONN_CHECK="-m mark ! --mark $MARK_PROCESSED"
+  local CONN_SET_EXCLUDE="-j CONNMARK --set-xmark $MARK_EXCLUDE"
+  local CB_ORIG="-m connbytes --connbytes-dir=original --connbytes-mode=packets"
+  local CB_REPLY="-m connbytes --connbytes-dir=reply --connbytes-mode=packets"
+  local POLICY_MARK POLICY_EXC_RULE="" POLICY_RET_RULE=""
+  [ -n "$NFQWS_UID" ] || { echo "nfqws2 user not found" >&2; return 1; }
+  POLICY_MARK="0x$(policy_mark)/0x0fffffff"
+  [ "$POLICY_MARK" = "0x/0x0fffffff" ] && POLICY_MARK=""
+
+  if [ -n "$POLICY_MARK" ]; then
+    if [ -n "$POLICY_EXCLUDE" ] && [ "$POLICY_EXCLUDE" -ne 0 ]; then
+      POLICY_RET_RULE="-m mark --mark $POLICY_MARK -j RETURN"
+    else
+      POLICY_EXC_RULE="-m mark ! --mark $POLICY_MARK $CONN_SET_EXCLUDE"
+      POLICY_RET_RULE="-m mark ! --mark $POLICY_MARK -j RETURN"
+    fi
+  fi
+
+  $CMD -w -t mangle -N $IPT_GROUP_POST 2>/dev/null
+  $CMD -w -t mangle -F $IPT_GROUP_POST || rc=1
+  $CMD -w -t mangle -C POSTROUTING -j $IPT_GROUP_POST 2>/dev/null || $CMD -w -t mangle -A POSTROUTING -j $IPT_GROUP_POST || rc=1
+
+  # Пакеты самого nfqws2 (uid nfqws2) помечаются processed, чтобы не попасть в очередь повторно.
+  $CMD -w -t mangle -A $IPT_GROUP_POST -m owner --uid-owner "$NFQWS_UID" -j MARK --or-mark "${MARK_PROCESSED%%/*}" || return 1
+  $CMD -w -t mangle -N $IPT_GROUP_OUT 2>/dev/null || :
+  $CMD -w -t mangle -F $IPT_GROUP_OUT || return 1
+  $CMD -w -t mangle -A $IPT_GROUP_OUT -m owner --uid-owner "$NFQWS_UID" -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark "0x0/${MARK_PROCESSED#*/}" || return 1
+  $CMD -w -t mangle -C OUTPUT -j $IPT_GROUP_OUT 2>/dev/null || $CMD -w -t mangle -I OUTPUT -j $IPT_GROUP_OUT || return 1
+
+  if [ "$CMD" = "iptables" ]; then
+    $CMD -w -t nat -N $IPT_GROUP_NAT 2>/dev/null
+    $CMD -w -t nat -F $IPT_GROUP_NAT || rc=1
+    $CMD -w -t nat -C POSTROUTING -j $IPT_GROUP_NAT 2>/dev/null || $CMD -w -t nat -A POSTROUTING -j $IPT_GROUP_NAT || rc=1
+  fi
+
+  $CMD -w -t mangle -N $IPT_GROUP_PRE 2>/dev/null
+  $CMD -w -t mangle -F $IPT_GROUP_PRE || rc=1
+  $CMD -w -t mangle -C INPUT -j $IPT_GROUP_PRE 2>/dev/null || $CMD -w -t mangle -I INPUT -j $IPT_GROUP_PRE || rc=1
+  $CMD -w -t mangle -C FORWARD -j $IPT_GROUP_PRE 2>/dev/null || $CMD -w -t mangle -A FORWARD -j $IPT_GROUP_PRE || rc=1
+
+  for IFACE in $ISP_INTERFACE; do
+    if [ -n "$POLICY_EXC_RULE" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE $POLICY_EXC_RULE || rc=1
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE -m connmark --mark $MARK_EXCLUDE -j RETURN || rc=1
+    fi
+    if [ -n "$POLICY_RET_RULE" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE $POLICY_RET_RULE || rc=1
+    fi
+
+    if [ -n "$UDP_PORTS" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE $CONN_CHECK -p udp -m multiport --dports $UDP_PORTS $CB_ORIG --connbytes 1:$MAX_PKT_OUT_UDP $JNFQ || rc=1
+    fi
+    if [ -n "$TCP_PORTS" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE $CONN_CHECK -p tcp -m multiport --dports $TCP_PORTS $CB_ORIG --connbytes 1:$MAX_PKT_OUT_TCP $JNFQ || rc=1
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE $CONN_CHECK -p tcp -m multiport --dports $TCP_PORTS --tcp-flags fin fin $JNFQ || rc=1
+      $CMD -w -t mangle -A $IPT_GROUP_POST -o $IFACE $CONN_CHECK -p tcp -m multiport --dports $TCP_PORTS --tcp-flags rst rst $JNFQ || rc=1
+    fi
+
+    if [ "$CMD" = "iptables" ] && [ -n "$UDP_PORTS" ]; then
+      $CMD -w -t nat -A $IPT_GROUP_NAT -o $IFACE -m mark --mark $MARK_PROCESSED -p udp -j MASQUERADE || rc=1
+    fi
+
+    if [ -n "$POLICY_RET_RULE" ] && [ -z "$POLICY_EXC_RULE" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE $POLICY_RET_RULE || rc=1
+    fi
+    if [ -n "$POLICY_EXC_RULE" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE -m connmark --mark $MARK_EXCLUDE -j RETURN || rc=1
+    fi
+    $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE -m mark --mark $MARK_PROCESSED -j RETURN || rc=1
+
+    if [ -n "$UDP_PORTS" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE $CONN_CHECK -p udp -m multiport --sports $UDP_PORTS $CB_REPLY --connbytes 1:$MAX_PKT_IN $JNFQ || rc=1
+    fi
+    if [ -n "$TCP_PORTS" ]; then
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE $CONN_CHECK -p tcp -m multiport --sports $TCP_PORTS $CB_REPLY --connbytes 1:$MAX_PKT_IN $JNFQ || rc=1
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE $CONN_CHECK -p tcp -m multiport --sports $TCP_PORTS --tcp-flags syn,ack syn,ack $JNFQ || rc=1
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE $CONN_CHECK -p tcp -m multiport --sports $TCP_PORTS --tcp-flags fin fin $JNFQ || rc=1
+      $CMD -w -t mangle -A $IPT_GROUP_PRE -i $IFACE $CONN_CHECK -p tcp -m multiport --sports $TCP_PORTS --tcp-flags rst rst $JNFQ || rc=1
+    fi
+  done
+  return "$rc"
+}
+
+_firewall_stop() {
+  local CMD=$1
+  local CHAIN rc=0
+
+  if $CMD -w -t mangle -S $IPT_GROUP_OUT >/dev/null 2>&1; then
+    while $CMD -w -t mangle -C OUTPUT -j $IPT_GROUP_OUT 2>/dev/null; do
+      $CMD -w -t mangle -D OUTPUT -j $IPT_GROUP_OUT || break
+    done
+    $CMD -w -t mangle -F $IPT_GROUP_OUT && $CMD -w -t mangle -X $IPT_GROUP_OUT
+  fi
+
+  while $CMD -w -t mangle -C POSTROUTING -j $IPT_GROUP_POST 2>/dev/null; do
+    $CMD -w -t mangle -D POSTROUTING -j $IPT_GROUP_POST 2>/dev/null || break
+  done
+  for CHAIN in PREROUTING INPUT FORWARD; do
+    while $CMD -w -t mangle -C $CHAIN -j $IPT_GROUP_PRE 2>/dev/null; do
+      $CMD -w -t mangle -D $CHAIN -j $IPT_GROUP_PRE 2>/dev/null || break
+    done
+  done
+  if [ "$CMD" = "iptables" ]; then
+    while $CMD -w -t nat -C POSTROUTING -j $IPT_GROUP_NAT 2>/dev/null; do
+      $CMD -w -t nat -D POSTROUTING -j $IPT_GROUP_NAT 2>/dev/null || break
+    done
+  fi
+
+  $CMD -w -t mangle -F $IPT_GROUP_POST 2>/dev/null
+  $CMD -w -t mangle -X $IPT_GROUP_POST 2>/dev/null
+  $CMD -w -t mangle -F $IPT_GROUP_PRE 2>/dev/null
+  $CMD -w -t mangle -X $IPT_GROUP_PRE 2>/dev/null
+  if [ "$CMD" = "iptables" ]; then
+    $CMD -w -t nat -F $IPT_GROUP_NAT 2>/dev/null
+    $CMD -w -t nat -X $IPT_GROUP_NAT 2>/dev/null || rc=1
+  fi
+  return "$rc"
+}
+
+_firewall_tables_present() {
+  "$1" -w -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null || return 1
+  [ "$1" != iptables ] || "$1" -w -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null
+}
+
+_firewall_apply() (
+  if [ -n "${2:-}" ]; then
+    is_running && [ "$PID_SAVED" = "$2" ] || return 0
+  fi
+  if [ "$1" = ip6tables ] && [ "${IPV6_ENABLED:-0}" -eq 0 ]; then
+    _firewall_stop ip6tables
+  else
+    _firewall_start "$1" && _firewall_tables_present "$1"
+  fi
+)
+
+_firewall_retry() {
+  local attempt
+  for attempt in 1 2 3 4; do
+    _firewall_apply "$@" && return 0
+    sleep 1
+  done
+  _firewall_apply "$@"
+}
+
+firewall_iptables() { _firewall_retry iptables "${1:-}"; }
+firewall_ip6tables() { _firewall_retry ip6tables "${1:-}"; }
+firewall_stop() ( _firewall_stop iptables; _firewall_stop ip6tables; )
+
+# Штатный watchdog оригинала не знает про rework: его pidfile отсутствует,
+# и через 30 с он поднимет второй nfqws2. Временно гасим его на время rework.
+watchdog_pause() {
+  [ -f "$WATCHDOG_INIT" ] || return 0
+  if /bin/sh "$WATCHDOG_INIT" status >/dev/null 2>&1; then
+    /bin/sh "$WATCHDOG_INIT" stop >/dev/null 2>&1
+    echo 'Original NFQWS2 watchdog paused'
+  fi
+}
+
+watchdog_resume() {
+  [ -f "$WATCHDOG_INIT" ] || return 0
+  is_running && return 0
+  if ! /bin/sh "$WATCHDOG_INIT" status >/dev/null 2>&1; then
+    /bin/sh "$WATCHDOG_INIT" start >/dev/null 2>&1
+  fi
+}
+
+check_rules() {
+  _firewall_tables_present iptables || { echo 'rules missing: iptables'; return 1; }
+  if [ "${IPV6_ENABLED:-0}" -eq 1 ]; then
+    _firewall_tables_present ip6tables || { echo 'rules missing: ip6tables'; return 1; }
+  fi
+  is_running || { echo 'process not running'; return 1; }
+  return 0
+}
+
+system_config() {
+  sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null 2>&1
+  sysctl -w net.netfilter.nf_conntrack_checksum=0 >/dev/null 2>&1
+  sysctl -w net.netfilter.nf_conntrack_tcp_be_liberal=1 >/dev/null 2>&1
+}
+
+start() {
+  if [ "$SERVICE_ENABLED" != "1" ]; then
+    echo 'NFQWS2-REWORK disabled (service.enabled=0)'
+    return 0
+  fi
+  if is_running; then
+    echo 'Service NFQWS2-REWORK is already running' >&2
+    return 0
+  fi
+  [ -r "$ARGS_FILE" ] || { echo "нет файла аргументов $ARGS_FILE" >&2; return 1; }
+
+  # Один активный обработчик: сначала глушим watchdog оригинала, затем сам оригинал.
+  watchdog_pause
+  if original_running; then
+    if [ -x "$ORIGINAL_INIT" ] || [ -f "$ORIGINAL_INIT" ]; then
+      echo 'Stopping original NFQWS2 before rework start'
+      /bin/sh "$ORIGINAL_INIT" stop >/dev/null 2>&1
+    fi
+    if original_running; then
+      echo 'Original NFQWS2 still running; refusing to start rework' >&2
+      watchdog_resume
+      return 1
+    fi
+  fi
+  rm -f "$PIDFILE"
+  if ! kill_stragglers; then
+    echo 'NFQWS2-REWORK: осиротевший nfqws2 не остановлен, очередь может быть занята' >&2
+    watchdog_resume
+    return 1
+  fi
+
+  if [ -z "$NFQWS_UID" ] || [ -z "$NFQWS_GID" ]; then
+    echo 'nfqws2 user not found in /opt/etc/passwd' >&2
+    watchdog_resume
+    return 1
+  fi
+
+  kernel_modules
+
+  # Аргументы из файла (по одному на строку) — без eval, безопасно.
+  set --
+  while IFS= read -r _arg || [ -n "$_arg" ]; do
+    [ -n "$_arg" ] && set -- "$@" "$_arg"
+  done < "$ARGS_FILE"
+
+  if ! "$NFQWS_BIN" --daemon --pidfile="$PIDFILE" --uid="$NFQWS_UID:$NFQWS_GID" "$@"; then
+    echo 'NFQWS2-REWORK daemon exited with an error, firewall rules not installed' >&2
+    watchdog_resume
+    return 1
+  fi
+
+  for attempt in 1 2 3 4 5; do
+    is_running && break
+    sleep 1
+  done
+  if ! is_running; then
+    echo 'NFQWS2-REWORK daemon did not start, firewall rules not installed' >&2
+    rm -f "$PIDFILE"
+    watchdog_resume
+    return 1
+  fi
+
+  if ! { firewall_iptables && firewall_ip6tables && { _firewall_tables_present iptables || firewall_iptables; }; }; then
+    echo 'Failed to install NFQWS2-REWORK firewall rules, stopping the service' >&2
+    stop
+    return 1
+  fi
+  system_config
+  echo "Started NFQWS2-REWORK (pid $PID_SAVED, queue $NFQUEUE_NUM)"
+}
+
+stop() {
+  firewall_stop
+  # Watchdog оригинала здесь не возобновляем: сначала менеджер должен поднять
+  # S51nfqws2, и только после его успешного старта включает S99 обратно.
+  # Иначе watchdog и менеджер одновременно запускают два nfqws2 (гонка pidfile).
+  if ! is_running; then
+    rm -f "$PIDFILE"
+    kill_stragglers || true
+    echo 'Service NFQWS2-REWORK is not running'
+    return 0
+  fi
+  echo 'Stopping NFQWS2-REWORK service...'
+  kill -15 "$PID_SAVED" 2>/dev/null
+  for attempt in 1 2 3 4 5; do
+    pid_matches "$PIDFILE" "$NFQWS_BIN" || break
+    sleep 1
+  done
+  if is_running; then
+    kill -9 "$PID_SAVED" 2>/dev/null
+  fi
+  rm -f "$PIDFILE"
+  kill_stragglers || true
+  return 0
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status_service ;;
+  firewall_iptables) firewall_iptables "${2:-}" ;;
+  firewall_ip6tables) firewall_ip6tables "${2:-}" ;;
+  firewall_stop) firewall_stop ;;
+  check_rules) check_rules ;;
+  kernel_modules) kernel_modules ;;
+  watchdog_pause) watchdog_pause ;;
+  watchdog_resume) watchdog_resume ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}" >&2
+    exit 1
+    ;;
+esac

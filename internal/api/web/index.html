@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nfqws-rework</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>nfqws-rework</h1>
+    <span class="sub">отдельный обход DPI · Keenetic / nfqws2</span>
+  </div>
+  <div class="head-status">
+    <span id="status-badge" class="badge">…</span>
+    <span id="status-extra" class="muted"></span>
+    <button class="primary" onclick="applyConfig(false)">Применить</button>
+    <button onclick="applyConfig(true)">Проверить</button>
+  </div>
+</header>
+
+<nav id="tabs">
+  <button data-tab="dashboard" class="active">Статус</button>
+  <button data-tab="catalog">Каталог</button>
+  <button data-tab="sets">Карточки</button>
+  <button data-tab="strategies">Стратегии</button>
+  <button data-tab="autopick">Автоподбор</button>
+  <button data-tab="logs">Логи</button>
+  <button data-tab="updates">Обновления</button>
+  <button data-tab="settings">Настройки</button>
+</nav>
+
+<main>
+  <section id="tab-dashboard" class="tab active">
+    <div class="grid2">
+      <div class="card">
+        <h2>Сервис</h2>
+        <div id="status-box">загрузка…</div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="applyConfig(false)">Применить и перезапустить</button>
+          <button onclick="doAction('restart')">Перезапустить</button>
+          <button onclick="doAction('start')">Старт</button>
+          <button class="danger" onclick="doAction('stop')">Стоп</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button onclick="switchTo('original')">Переключить на оригинал (S51)</button>
+          <button onclick="switchTo('rework')">Захватить (rework)</button>
+        </div>
+        <p class="muted">Одновременно активен только один сервис. Переключение на оригинал выключает автозапуск rework.</p>
+      </div>
+      <div class="card">
+        <h2>Последний результат применения</h2>
+        <div id="apply-result" class="muted">ещё не применялось в этой сессии</div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Профили (dry preview)</h2>
+      <div id="profiles" class="muted">нажмите «Проверить»</div>
+      <details>
+        <summary>Собранная команда</summary>
+        <pre id="build-cmd"></pre>
+      </details>
+      <div id="build-warnings"></div>
+    </div>
+  </section>
+
+  <section id="tab-catalog" class="tab">
+    <div class="card">
+      <h2>Каталог сервисов/сайтов</h2>
+      <p class="muted">Домены и подсети, которые можно подключать к карточкам. Поддомены учитываются автоматически.</p>
+      <div id="catalog-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="catalog-form-title">Добавить в каталог</h2>
+      <div class="formgrid">
+        <label>Название <input id="cat-name" placeholder="Например: Twitch"></label>
+        <label>ID (опц.) <input id="cat-id" placeholder="twitch"></label>
+        <label>Группа <input id="cat-group" placeholder="video / messenger / web"></label>
+        <label>Домены (по одному в строке) <textarea id="cat-domains" rows="3" placeholder="twitch.tv"></textarea></label>
+        <label>Подсети (IP или CIDR) <textarea id="cat-subnets" rows="2"></textarea></label>
+        <label>Описание <input id="cat-desc"></label>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="saveCatalog()">Сохранить</button>
+        <button onclick="resetCatalogForm()">Очистить</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-sets" class="tab">
+    <div class="card">
+      <h2>Карточки обхода</h2>
+      <p class="muted">Карточка = список целей (из каталога и/или вручную) + протокол + стратегия. Пустой список целей = весь трафик такого класса (например, весь UDP). Тип стратегии должен совпадать с протоколом.</p>
+      <div id="sets-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="set-form-title">Новая карточка</h2>
+      <div class="formgrid">
+        <label>Название <input id="set-name" placeholder="Например: YouTube (TCP)"></label>
+        <label>ID (опц.) <input id="set-id" placeholder="youtube-tcp"></label>
+        <label>Стратегия <select id="set-strategy"></select></label>
+        <label>TCP-порты (override) <input id="set-tcp-ports" placeholder="из настроек сети"></label>
+        <label>UDP-порты (override) <input id="set-udp-ports" placeholder="из настроек сети"></label>
+        <label>Заметка <input id="set-notes"></label>
+      </div>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="set-enabled" checked> включена</label>
+        <label class="inline"><input type="checkbox" id="set-proto-tcp" value="tcp"> TCP</label>
+        <label class="inline"><input type="checkbox" id="set-proto-quic" value="quic"> QUIC</label>
+        <label class="inline"><input type="checkbox" id="set-proto-udp" value="udp"> UDP</label>
+      </div>
+      <div class="formgrid">
+        <label>Домены вручную (по одному) <textarea id="set-domains" rows="3"></textarea></label>
+        <label>Подсети вручную (IP/CIDR) <textarea id="set-subnets" rows="3"></textarea></label>
+        <label>Исключения (домены/IP/CIDR) <textarea id="set-excludes" rows="3"></textarea></label>
+      </div>
+      <div>
+        <div class="muted" style="margin:8px 0 4px">Источники из каталога:</div>
+        <div id="set-catalog-checks" class="checks"></div>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="saveSet()">Сохранить карточку</button>
+        <button onclick="resetSetForm()">Новая / очистить</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-strategies" class="tab">
+    <div class="card">
+      <h2>Стратегии</h2>
+      <p class="muted">Аргументы после фильтров профиля: <code>--payload=… --lua-desync=…</code>. Флаги <code>--new</code>, <code>--filter-tcp/udp</code>, <code>--hostlist</code>, <code>--uid</code>, <code>--qnum</code> запрещены — их задаёт система.</p>
+      <div id="strategies-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="strat-form-title">Новая стратегия</h2>
+      <div class="formgrid">
+        <label>Название <input id="strat-name"></label>
+        <label>ID (опц.) <input id="strat-id"></label>
+        <label>Тип <select id="strat-type"><option value="tcp">tcp</option><option value="quic">quic</option><option value="udp">udp</option></select></label>
+        <label>Теги <input id="strat-tags" placeholder="youtube, tcp"></label>
+        <label>Описание <input id="strat-desc"></label>
+      </div>
+      <label class="block">Аргументы
+        <textarea id="strat-args" rows="4" placeholder="--payload=tls_client_hello --lua-desync=..."></textarea>
+      </label>
+      <div class="row">
+        <button class="primary" onclick="saveStrategy()">Сохранить стратегию</button>
+        <button onclick="resetStrategyForm()">Новая / очистить</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-autopick" class="tab">
+    <div class="card">
+      <h2>Автоподбор стратегии</h2>
+      <p class="muted">Перебирает стратегии подходящего типа для выбранной карточки: применяет кандидата, проверяет доступность целей и сохраняет лучшую. Сервис на время подбора перезапускается.</p>
+      <div class="row">
+        <label class="inline">Карточка <select id="ap-set"></select></label>
+        <button class="primary" onclick="runAutoPick()">Запустить подбор</button>
+      </div>
+      <div id="ap-result"></div>
+    </div>
+    <div class="card">
+      <h2>История прогонов</h2>
+      <div id="ap-history" class="muted">нет данных</div>
+    </div>
+  </section>
+
+  <section id="tab-logs" class="tab">
+    <div class="card">
+      <h2>Логи</h2>
+      <div class="row">
+        <label class="inline">Источник <select id="log-src"><option value="app">app.log</option><option value="debug">debug (nfqws2)</option></select></label>
+        <label class="inline">Строк <input id="log-lines" type="number" value="200" min="10" max="5000" style="width:90px"></label>
+        <button onclick="loadLogs()">Обновить</button>
+      </div>
+      <pre id="log-box" class="logbox">—</pre>
+    </div>
+  </section>
+
+  <section id="tab-updates" class="tab">
+    <div class="card">
+      <h2>Обновления компонентов и блобов</h2>
+      <p class="muted">Проверка релизов zapret2/nfqws2 на GitHub. Скачивание идёт в staging; установка — отдельно и только в каталог rework (оригинальные файлы не трогаются).</p>
+      <div class="row">
+        <button class="primary" onclick="checkUpdates()">Проверить обновления</button>
+        <button onclick="applyUpdate()">Скачать и установить выбранное</button>
+      </div>
+      <div id="updates-result" class="muted">проверок ещё не было</div>
+    </div>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <div class="card">
+      <h2>Настройки</h2>
+      <div id="settings-form" class="formgrid"></div>
+      <div class="row">
+        <button class="primary" onclick="saveConfig()">Сохранить конфиг</button>
+        <button onclick="loadConfigIntoForm()">Сбросить изменения</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Резервные копии конфигов</h2>
+      <div class="row">
+        <label class="inline">Файл <select id="backup-file">
+          <option value="sets.json">sets.json</option>
+          <option value="strategies.json">strategies.json</option>
+          <option value="catalog.json">catalog.json</option>
+          <option value="config.json">config.json</option>
+        </select></label>
+        <button onclick="loadBackups()">Показать бэкапы</button>
+      </div>
+      <div id="backups-list" class="muted"></div>
+    </div>
+    <div class="card">
+      <h2>Авторизация веб-интерфейса</h2>
+      <div class="row">
+        <label class="inline">Логин <input id="auth-user"></label>
+        <label class="inline">Новый пароль <input id="auth-pass" type="password"></label>
+        <label class="inline"><input type="checkbox" id="auth-enabled"> включить Basic Auth</label>
+        <button onclick="saveAuth()">Сохранить</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>
