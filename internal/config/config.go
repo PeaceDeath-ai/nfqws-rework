@@ -78,7 +78,8 @@ type WatchdogConfig struct {
 type AutoPickConfig struct {
 	Enabled      bool     `json:"enabled"`
 	ProbeTimeout int      `json:"probe_timeout_sec"`
-	Candidates   []string `json:"candidates"` // пусто = все стратегии подходящего типа
+	Candidates   []string `json:"candidates"`   // пусто = все стратегии подходящего типа
+	ExcludeSets  []string `json:"exclude_sets"` // карточки, которые автоподбор не трогает (временный запрет)
 }
 
 type UpdatesConfig struct {

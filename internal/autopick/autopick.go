@@ -147,6 +147,11 @@ func (p *Picker) Run(ctx context.Context, setID string) (Run, error) {
 	if !found {
 		return fail(fmt.Errorf("карточка %q не найдена", setID))
 	}
+	for _, ex := range cfg.AutoPick.ExcludeSets {
+		if strings.TrimSpace(ex) == setID {
+			return fail(fmt.Errorf("автоподбор запрещён для карточки %q (auto_pick.exclude_sets)", setID))
+		}
+	}
 	if set.StrategyOverride != nil {
 		return fail(errors.New("у карточки задана ручная стратегия (strategy_override) — автоподбор неприменим"))
 	}

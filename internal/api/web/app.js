@@ -512,12 +512,17 @@ async function loadSets() {
   // select карточек для автоподбора
   const apSel = $('ap-set');
   if (apSel) {
+    const excluded = new Set(((state.config && state.config.auto_pick && state.config.auto_pick.exclude_sets) || []));
     apSel.innerHTML = '';
     for (const s of setsList) {
       const o = document.createElement('option');
-      o.value = s.id; o.textContent = s.name + ' (' + s.id + ')';
+      o.value = s.id;
+      o.textContent = s.name + ' (' + s.id + ')' + (excluded.has(s.id) ? ' — подбор запрещён' : '');
+      o.disabled = excluded.has(s.id);
       apSel.appendChild(o);
     }
+    const firstOk = Array.from(apSel.options).find(o => !o.disabled);
+    if (firstOk) apSel.value = firstOk.value;
   }
   renderCatalogGrid();
 }
@@ -842,6 +847,7 @@ const settingsMeta = {
   'watchdog.cooldown_sec': { label: 'Пауза между рестартами, с' },
   'auto_pick.enabled': { label: 'Автоподбор включён', type: 'bool' },
   'auto_pick.probe_timeout_sec': { label: 'Таймаут пробы, с' },
+  'auto_pick.exclude_sets': { label: 'Карточки, исключённые из автоподбора (через запятую)' },
   'updates.auto_check': { label: 'Автопроверка обновлений', type: 'bool' },
   'updates.repo': { label: 'GitHub repo' },
   'updates.interval_hours': { label: 'Интервал проверки, ч' },
