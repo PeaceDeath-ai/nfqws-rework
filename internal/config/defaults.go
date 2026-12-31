@@ -1,6 +1,11 @@
 package config
 
-import "time"
+import (
+	_ "embed"
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 const (
 	// Оригинал занимает 0x20000000 (exclude) и 0x40000000 (processed).
@@ -10,7 +15,14 @@ const (
 	DefaultExcludeMark = "0x80000000/0x80000000"
 	DefaultQueue       = 301
 	DefaultPrefix      = "nfqwsr"
+
+	// CatalogVersion — версия встроенного каталога сервисов.
+	// v2: расширенный каталог (категории social/media/ai/developer/cloud/gaming).
+	CatalogVersion = 2
 )
+
+//go:embed builtin_catalog.json
+var builtinCatalogJSON []byte
 
 func DefaultConfig() Config {
 	return Config{
@@ -156,29 +168,114 @@ func DefaultStrategies() StrategiesFile {
 	}}
 }
 
+// DefaultCatalog возвращает встроенный каталог сервисов из builtin_catalog.json.
 func DefaultCatalog() Catalog {
+	var c Catalog
+	if err := json.Unmarshal(builtinCatalogJSON, &c); err != nil {
+		panic("builtin_catalog.json: " + err.Error())
+	}
+	if c.Version == 0 {
+		c.Version = CatalogVersion
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	return Catalog{Version: 1, Items: []CatalogItem{
-		{ID: "yt-video", Name: "YouTube Video CDN", Group: "video", Source: "builtin", UpdatedAt: now,
-			Domains:     []string{"googlevideo.com", "manifest.googlevideo.com"},
-			Description: "Видеопоток YouTube (googlevideo)."},
-		{ID: "yt-web", Name: "YouTube Web/UI", Group: "video", Source: "builtin", UpdatedAt: now,
-			Domains:     []string{"youtube.com", "youtu.be", "youtube-nocookie.com", "ytimg.com", "ggpht.com", "yt3.ggpht.com"},
-			Description: "Интерфейс YouTube, превью, статика."},
-		{ID: "yt-api", Name: "YouTube API", Group: "video", Source: "builtin", UpdatedAt: now,
-			Domains:     []string{"youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com"},
-			Description: "API YouTube (часто режется по TCP/SNI)."},
-		{ID: "telegram", Name: "Telegram", Group: "messenger", Source: "builtin", UpdatedAt: now,
-			Domains:     []string{"t.me", "telegram.org", "telegram.me", "tg.dev"},
-			Subnets:     []string{"149.154.160.0/20", "185.76.151.0/24", "91.105.192.0/23", "91.108.16.0/21", "91.108.4.0/22", "91.108.56.0/22", "91.108.8.0/21"},
-			Description: "Telegram домены и подсети."},
-		{ID: "discord", Name: "Discord", Group: "messenger", Source: "builtin", UpdatedAt: now,
-			Domains:     []string{"discord.com", "discord.gg", "discord.media", "discordapp.com", "discordapp.net", "discord-attachments-uploads-prd.storage.googleapis.com"},
-			Description: "Discord."},
-		{ID: "whatsapp", Name: "WhatsApp", Group: "messenger", Source: "builtin", UpdatedAt: now,
-			Domains:     []string{"whatsapp.com", "whatsapp.net", "wa.me"},
-			Description: "WhatsApp."},
-	}}
+	for i := range c.Items {
+		if c.Items[i].Source == "" {
+			c.Items[i].Source = "builtin"
+		}
+		if c.Items[i].UpdatedAt == "" {
+			c.Items[i].UpdatedAt = now
+		}
+	}
+	return c
+}
+
+// UpgradeCatalog приводит каталог пользователя к текущей версии встроенного:
+// добавляет недостающие встроенные сервисы, дополняет домены/подсети у совпадающих
+// по id, нормализует устаревшие группы (video→media, messenger→social).
+// Пользовательские записи (не из встроенного набора) не трогает.
+func UpgradeCatalog(c Catalog) (Catalog, bool) {
+	if c.Version >= CatalogVersion {
+		return c, false
+	}
+	builtin := DefaultCatalog()
+	byID := make(map[string]CatalogItem, len(builtin.Items))
+	for _, b := range builtin.Items {
+		byID[b.ID] = b
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	seen := make(map[string]bool, len(c.Items))
+	out := make([]CatalogItem, 0, len(c.Items)+len(builtin.Items))
+
+	addBuiltin := func(b CatalogItem) {
+		if b.UpdatedAt == "" {
+			b.UpdatedAt = now
+		}
+		if b.Source == "" {
+			b.Source = "builtin"
+		}
+		out = append(out, b)
+	}
+
+	// 1. Встроенные сервисы в их порядке; существующие дополняем, а не перетираем.
+	for _, b := range builtin.Items {
+		var e *CatalogItem
+		for i := range c.Items {
+			if c.Items[i].ID == b.ID {
+				e = &c.Items[i]
+				break
+			}
+		}
+		if e == nil {
+			addBuiltin(b)
+			continue
+		}
+		seen[e.ID] = true
+		if e.Group == "video" || e.Group == "messenger" {
+			e.Group = b.Group
+		}
+		if strings.TrimSpace(e.Group) == "" {
+			e.Group = b.Group
+		}
+		if strings.TrimSpace(e.Description) == "" && b.Description != "" {
+			e.Description = b.Description
+		}
+		e.Domains = unionStrings(e.Domains, b.Domains, true)
+		e.Subnets = unionStrings(e.Subnets, b.Subnets, false)
+		out = append(out, *e)
+	}
+	// 2. Пользовательские записи, которых нет среди встроенных.
+	for _, e := range c.Items {
+		if !seen[e.ID] {
+			out = append(out, e)
+		}
+	}
+	c.Items = out
+	c.Version = CatalogVersion
+	return c, true
+}
+
+// unionStrings объединяет a и b без дублей, сохраняя порядок a.
+func unionStrings(a, b []string, foldCase bool) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	res := make([]string, 0, len(a)+len(b))
+	add := func(s string) {
+		key := s
+		if foldCase {
+			key = strings.ToLower(s)
+		}
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		res = append(res, s)
+	}
+	for _, x := range a {
+		add(x)
+	}
+	for _, x := range b {
+		add(x)
+	}
+	return res
 }
 
 func DefaultSets() SetsFile {

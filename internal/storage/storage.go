@@ -174,7 +174,16 @@ func (s *Store) LoadCatalog() (config.Catalog, error) {
 		}
 		return c, nil
 	}
-	return c, err
+	if err != nil {
+		return c, err
+	}
+	if nc, changed := config.UpgradeCatalog(c); changed {
+		c = nc
+		if err := s.saveLocked("catalog.json", c); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
 }
 
 func (s *Store) SaveCatalog(c config.Catalog) error {

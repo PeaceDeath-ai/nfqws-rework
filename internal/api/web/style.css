@@ -69,3 +69,34 @@ details summary { cursor: pointer; color: var(--muted); margin-top: 8px; }
 .kv { display: grid; grid-template-columns: 170px 1fr; gap: 4px 10px; font-size: 13px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; word-break: break-word; }
+
+/* ---------- каталог сервисов (витрина) ---------- */
+.cat-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.cat-head h2 { margin-bottom: 4px; }
+.cat-head p { margin: 0; }
+.cat-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cat-tools input[type=search] { width: 300px; max-width: 64vw; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 2px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: #0d1117; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.chip:hover { border-color: #8b949e; color: var(--text); }
+.chip.active { background: #3b2a08; border-color: #d29922; color: #f2cc60; }
+.chip.static { cursor: default; color: var(--text); padding-right: 5px; }
+.chip-x { background: transparent; border: 0; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 14px; line-height: 1; }
+.chip-x:hover { color: var(--red); }
+.catgrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+@media (max-width: 1100px) { .catgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .catgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .catgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cattile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 8px 10px; background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; cursor: pointer; text-align: center; user-select: none; transition: border-color .12s, background .12s; }
+.cattile:hover { border-color: #8b949e; }
+.cattile.selected { border-color: var(--accent); background: #1f1a0d; box-shadow: 0 0 0 1px var(--accent) inset; }
+.cat-ico { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; letter-spacing: .5px; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.cat-name { font-size: 12.5px; line-height: 1.25; word-break: break-word; }
+.cat-sub { font-size: 11px; color: var(--muted); }
+.cat-used { position: absolute; top: 7px; left: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px var(--panel2); }
+.cat-used::after { content: ''; }
+.cat-ops { position: absolute; top: 4px; right: 4px; display: none; gap: 2px; }
+.cattile:hover .cat-ops, .cattile.selected .cat-ops { display: flex; }
+.cat-ops button { padding: 2px 5px; font-size: 11px; line-height: 1.2; }
+.cat-actionbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.cat-selected { flex: 1 1 200px; min-width: 140px; }

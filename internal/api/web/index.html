@@ -67,23 +67,46 @@
 
   <section id="tab-catalog" class="tab">
     <div class="card">
-      <h2>Каталог сервисов/сайтов</h2>
-      <p class="muted">Домены и подсети, которые можно подключать к карточкам. Поддомены учитываются автоматически.</p>
-      <div id="catalog-list"></div>
+      <div class="cat-head">
+        <div>
+          <h2>Каталог сервисов</h2>
+          <p class="muted">Выберите сервис — снизу можно создать для него карточку обхода. Поддомены учитываются автоматически.</p>
+        </div>
+        <div class="cat-tools">
+          <input id="cat-search" type="search" placeholder="Поиск: youtube, twitch, ai…" autocomplete="off">
+          <button onclick="openCatalogForm()">+ Свой сайт</button>
+        </div>
+      </div>
+      <div id="catalog-filters" class="chips"></div>
+      <div id="catalog-grid" class="catgrid"></div>
+      <div id="catalog-empty" class="muted" style="display:none">Ничего не найдено.</div>
+      <div class="cat-actionbar">
+        <div id="cat-selected" class="muted cat-selected">сервис не выбран</div>
+        <label class="inline">Стратегия <select id="cat-strategy"></select></label>
+        <button class="primary" id="cat-create-btn" onclick="createCardFromCatalog()" disabled>Создать карточку</button>
+      </div>
     </div>
-    <div class="card">
+    <div class="card" id="catalog-form-card" style="display:none">
       <h2 id="catalog-form-title">Добавить в каталог</h2>
       <div class="formgrid">
         <label>Название <input id="cat-name" placeholder="Например: Twitch"></label>
         <label>ID (опц.) <input id="cat-id" placeholder="twitch"></label>
-        <label>Группа <input id="cat-group" placeholder="video / messenger / web"></label>
+        <label>Группа <select id="cat-group">
+          <option value="social">Соцсети</option>
+          <option value="media">Медиа</option>
+          <option value="ai">AI</option>
+          <option value="developer">Разработка</option>
+          <option value="cloud">Облако</option>
+          <option value="gaming">Игры</option>
+          <option value="other">Другое</option>
+        </select></label>
         <label>Домены (по одному в строке) <textarea id="cat-domains" rows="3" placeholder="twitch.tv"></textarea></label>
         <label>Подсети (IP или CIDR) <textarea id="cat-subnets" rows="2"></textarea></label>
         <label>Описание <input id="cat-desc"></label>
       </div>
       <div class="row">
         <button class="primary" onclick="saveCatalog()">Сохранить</button>
-        <button onclick="resetCatalogForm()">Очистить</button>
+        <button onclick="resetCatalogForm()">Отмена</button>
       </div>
     </div>
   </section>
@@ -117,7 +140,11 @@
       </div>
       <div>
         <div class="muted" style="margin:8px 0 4px">Источники из каталога:</div>
-        <div id="set-catalog-checks" class="checks"></div>
+        <div id="set-catalog-chips" class="chips"></div>
+        <div class="row">
+          <select id="set-catalog-add" style="max-width:340px"></select>
+          <button type="button" onclick="addSetCatalogSource()">+ Добавить источник</button>
+        </div>
       </div>
       <div class="row">
         <button class="primary" onclick="saveSet()">Сохранить карточку</button>

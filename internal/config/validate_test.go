@@ -27,6 +27,78 @@ func TestDefaultConfigValid(t *testing.T) {
 	}
 }
 
+func TestBuiltinCatalogExpanded(t *testing.T) {
+	c := DefaultCatalog()
+	if c.Version != CatalogVersion {
+		t.Fatalf("version=%d want %d", c.Version, CatalogVersion)
+	}
+	if len(c.Items) < 50 {
+		t.Fatalf("builtin catalog too small: %d items", len(c.Items))
+	}
+	byID := map[string]CatalogItem{}
+	for _, it := range c.Items {
+		byID[it.ID] = it
+	}
+	for _, want := range []string{"youtube", "twitch", "github", "openai", "steam", "cloudflare", "telegram", "discord", "whatsapp", "yt-video", "yt-web", "yt-api"} {
+		if _, ok := byID[want]; !ok {
+			t.Errorf("builtin catalog missing %q", want)
+		}
+	}
+	if got := byID["youtube"].Group; got != "social" {
+		t.Errorf("youtube group=%q, want social", got)
+	}
+	if len(byID["telegram"].Subnets) == 0 {
+		t.Error("telegram must keep subnets")
+	}
+	if len(byID["twitch"].Domains) < 5 {
+		t.Errorf("twitch domains=%d, want >=5", len(byID["twitch"].Domains))
+	}
+}
+
+func TestUpgradeCatalogFromV1(t *testing.T) {
+	old := Catalog{Version: 1, Items: []CatalogItem{
+		{ID: "yt-video", Name: "YouTube Video CDN", Group: "video", Source: "builtin", Domains: []string{"googlevideo.com"}},
+		{ID: "telegram", Name: "Telegram", Group: "messenger", Source: "builtin",
+			Domains: []string{"t.me"}, Subnets: []string{"149.154.160.0/20"}},
+		{ID: "my-site", Name: "My Site", Group: "other", Source: "manual", Domains: []string{"example.com"}},
+	}}
+	got, changed := UpgradeCatalog(old)
+	if !changed {
+		t.Fatal("expected changed=true")
+	}
+	if got.Version != CatalogVersion {
+		t.Fatalf("version=%d want %d", got.Version, CatalogVersion)
+	}
+	byID := map[string]CatalogItem{}
+	for _, it := range got.Items {
+		byID[it.ID] = it
+	}
+	if _, ok := byID["twitch"]; !ok {
+		t.Error("builtin services must be added")
+	}
+	if byID["yt-video"].Group != "media" {
+		t.Errorf("yt-video group=%q, want media", byID["yt-video"].Group)
+	}
+	if byID["telegram"].Group != "social" {
+		t.Errorf("telegram group=%q, want social", byID["telegram"].Group)
+	}
+	found := false
+	for _, sn := range byID["telegram"].Subnets {
+		if sn == "149.154.160.0/20" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("telegram subnets lost: %v", byID["telegram"].Subnets)
+	}
+	if _, ok := byID["my-site"]; !ok {
+		t.Error("manual item must be preserved")
+	}
+	if _, changed2 := UpgradeCatalog(got); changed2 {
+		t.Error("second upgrade must be a no-op")
+	}
+}
+
 func TestMarksMustNotCollideWithOriginal(t *testing.T) {
 	cases := []string{
 		"0x40000000/0x40000000", // processed оригинал
